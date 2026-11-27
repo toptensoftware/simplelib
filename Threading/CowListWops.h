@@ -296,14 +296,20 @@ public:
 		m_iCount = 0;
 	}
 
-	// Ensure allocated capacity is at least `capacity` (does not shrink)
-	void SetCapacity(int capacity)
+	// Ensure allocated capacity is at least `capacity` (does not shrink).
+	// Returns false, leaving the buffer and capacity unchanged, if the
+	// allocation fails
+	bool SetCapacity(int capacity)
 	{
 		if (capacity <= m_iCapacity)
-			return;
+			return true;
 
-		m_pData = (T*)realloc(m_pData, sizeof(T) * capacity);
+		T* newData = (T*)realloc(m_pData, sizeof(T) * capacity);
+		if (!newData)
+			return false;
+		m_pData = newData;
 		m_iCapacity = capacity;
+		return true;
 	}
 
 	int Add(const T& val)
@@ -320,11 +326,18 @@ public:
 		if (m_iUpdateDepth == 0)
 			ReclaimRetired();
 
-		// Grow?
+		// Grow? A failed grow only matters if there's no room left for this
+		// item, in which case nothing has changed and the insert fails
 		if (m_iCount + 1 >= m_iCapacity)
 		{
-			SetCapacity(m_iCount == 0 ? m_iInitialCapacity : m_iCapacity + m_iGrowCapacity);
+			if (!SetCapacity(m_iCount == 0 ? m_iInitialCapacity : m_iCapacity + m_iGrowCapacity) && m_iCount >= m_iCapacity)
+				return -1;
 		}
+
+		// Mid-batch the item is also recorded in the batch's inserted list,
+		// so make room there first too: a failure then changes nothing
+		if (m_iUpdateDepth != 0 && !EnsureBatchCapacity(m_pBatchInserted, m_iBatchInsertedCapacity, m_iBatchInsertedCount + 1))
+			return -1;
 
 		// Shuffle memory
 		if (iPosition < m_iCount)
@@ -352,7 +365,9 @@ public:
 		return iPosition;
 	}
 
-	void RemoveAt(int iPosition)
+	// Returns false, leaving the list unchanged, if it's mid-batch and
+	// there's no memory to record the removal in the batch's deleted list
+	bool RemoveAt(int iPosition)
 	{
 		assert(iPosition >= 0);
 		assert(iPosition < GetCount());
@@ -360,6 +375,8 @@ public:
 		// Suppressed during a batch - see StartUpdate()
 		if (m_iUpdateDepth == 0)
 			ReclaimRetired();
+		else if (!EnsureBatchCapacity(m_pBatchDeleted, m_iBatchDeletedCapacity, m_iBatchDeletedCount + 1))
+			return false;
 
 		// Capture deleted value
 		T val = GetAt(iPosition);
@@ -383,6 +400,7 @@ public:
 			AppendBatchDeleted(val);
 			m_bBatchDirty = true;
 		}
+		return true;
 	}
 
 	void Move(int iFrom, int iTo)
@@ -698,26 +716,34 @@ private:
 
 	// Grow `buffer` (capacity `capacity`) so it can hold at least `needed`
 	// items. Used for the StartUpdate()/EndUpdate() batch scratch buffers.
-	static void EnsureBatchCapacity(T*& buffer, int& capacity, int needed)
+	// Returns false, leaving `buffer` and `capacity` unchanged, if the
+	// allocation fails.
+	static bool EnsureBatchCapacity(T*& buffer, int& capacity, int needed)
 	{
 		if (needed <= capacity)
-			return;
+			return true;
 		int newCapacity = capacity == 0 ? 16 : capacity * 2;
 		if (newCapacity < needed)
 			newCapacity = needed;
-		buffer = (T*)realloc(buffer, sizeof(T) * newCapacity);
+		T* newBuffer = (T*)realloc(buffer, sizeof(T) * newCapacity);
+		if (!newBuffer)
+			return false;
+		buffer = newBuffer;
 		capacity = newCapacity;
+		return true;
 	}
 
+	// Callers make room with EnsureBatchCapacity() before changing the list,
+	// so these never need to grow
 	void AppendBatchInserted(const T& val)
 	{
-		EnsureBatchCapacity(m_pBatchInserted, m_iBatchInsertedCapacity, m_iBatchInsertedCount + 1);
+		assert(m_iBatchInsertedCount < m_iBatchInsertedCapacity);
 		m_pBatchInserted[m_iBatchInsertedCount++] = val;
 	}
 
 	void AppendBatchDeleted(const T& val)
 	{
-		EnsureBatchCapacity(m_pBatchDeleted, m_iBatchDeletedCapacity, m_iBatchDeletedCount + 1);
+		assert(m_iBatchDeletedCount < m_iBatchDeletedCapacity);
 		m_pBatchDeleted[m_iBatchDeletedCount++] = val;
 	}
 

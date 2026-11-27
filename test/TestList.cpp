@@ -16,6 +16,66 @@ public:
 	inline static int s_iInstances = 0;
 };
 
+namespace
+{
+	// Allocator that can be armed to fail every Alloc/ReAlloc (like a full
+	// heap), and counts live blocks so a leaked buffer shows up
+	struct FailingAllocator
+	{
+		static void* Alloc(size_t size)
+		{
+			if (s_fail)
+				return nullptr;
+			s_liveBlocks++;
+			return malloc(size);
+		}
+		static void* ReAlloc(void* ptr, size_t size)
+		{
+			// A failed realloc leaves the original block untouched
+			if (s_fail)
+				return nullptr;
+			if (!ptr)
+				s_liveBlocks++;
+			return realloc(ptr, size);
+		}
+		static void Free(void* ptr)
+		{
+			if (ptr)
+				s_liveBlocks--;
+			free(ptr);
+		}
+
+		static void Reset()
+		{
+			s_fail = false;
+			s_liveBlocks = 0;
+		}
+
+		inline static bool s_fail = false;
+		inline static int s_liveBlocks = 0;
+	};
+
+	typedef List<int, FailingAllocator> FailingList;
+
+	void FillSequence(FailingList& list, int count)
+	{
+		for (int i = 0; i < count; i++)
+			list.Add(i);
+	}
+
+	bool HasSequence(const FailingList& list, int count)
+	{
+		if (list.GetCount() != count)
+			return false;
+		for (int i = 0; i < count; i++)
+		{
+			if (list[i] != i)
+				return false;
+		}
+		return true;
+	}
+}
+
 static int CompareInts(int a, int b)
 {
 	return a > b ? 1 : a < b ? -1 : 0;
@@ -676,6 +736,90 @@ Fact("List FreeExtra")
 	Assert(list.GetCount() == 5);
 	for (int i = 0; i < 5; i++)
 		Assert(list[i] == i);
+}
+
+Fact("List Add Failed First Alloc Returns Failure And Stays Empty")
+{
+	FailingAllocator::Reset();
+	{
+		FailingList list;
+		FailingAllocator::s_fail = true;
+		Assert(list.Add(1) == -1);
+		Assert(list.GetCount() == 0);
+		Assert(list.GetBuffer() == nullptr);
+
+		// Usable once memory is available again
+		FailingAllocator::s_fail = false;
+		Assert(list.Add(1) == 0);
+		Assert(list[0] == 1);
+	}
+	Assert(FailingAllocator::s_liveBlocks == 0);
+}
+
+Fact("List SetCapacity Failed ReAlloc Keeps Buffer And Contents")
+{
+	FailingAllocator::Reset();
+	{
+		FailingList list;
+		FillSequence(list, 16);
+		int* buffer = list.GetBuffer();
+
+		FailingAllocator::s_fail = true;
+		Assert(!list.SetCapacity(100));
+		Assert(list.GetBuffer() == buffer);
+		Assert(HasSequence(list, 16));
+
+		// The capacity didn't change, so a later grow still reallocates
+		FailingAllocator::s_fail = false;
+		Assert(list.SetCapacity(100));
+		Assert(HasSequence(list, 16));
+	}
+	Assert(FailingAllocator::s_liveBlocks == 0);
+}
+
+Fact("List Add Failed Grow Returns Failure And Keeps List")
+{
+	FailingAllocator::Reset();
+	{
+		FailingList list;
+		FillSequence(list, 16);
+		int* buffer = list.GetBuffer();
+
+		FailingAllocator::s_fail = true;
+		Assert(list.Add(16) == -1);
+		Assert(list.GetBuffer() == buffer);
+		Assert(HasSequence(list, 16));
+
+		// Retrying once memory is available again succeeds
+		FailingAllocator::s_fail = false;
+		Assert(list.Add(16) == 16);
+		Assert(HasSequence(list, 17));
+	}
+	Assert(FailingAllocator::s_liveBlocks == 0);
+}
+
+Fact("List FreeExtra Failed ReAlloc Keeps Buffer")
+{
+	FailingAllocator::Reset();
+	{
+		FailingList list;
+		FillSequence(list, 20);
+		list.RemoveAt(5, 15);
+		int* buffer = list.GetBuffer();
+
+		FailingAllocator::s_fail = true;
+		list.FreeExtra();
+		Assert(list.GetBuffer() == buffer);
+		Assert(HasSequence(list, 5));
+
+		// The bigger capacity is kept, so adding needs no allocation
+		for (int i = 5; i < 20; i++)
+			Assert(list.Add(i) == i);
+		Assert(list.GetBuffer() == buffer);
+		Assert(HasSequence(list, 20));
+		FailingAllocator::s_fail = false;
+	}
+	Assert(FailingAllocator::s_liveBlocks == 0);
 }
 
 Fact("List Sort")

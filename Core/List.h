@@ -87,24 +87,26 @@ class List
 		if (iNewCapacity < 16)
 			iNewCapacity = 16;
 
+		// Allocate into a temporary so a failure (eg. a full heap) leaves the
+		// list, its buffer and its capacity exactly as they were
+		TStorage* newData;
 		if (m_data)
 		{
 			// Reallocate memory
 			assert(m_capacity != 0);
-			m_data = (TStorage*)TAllocator::ReAlloc((void*)m_data, iNewCapacity * sizeof(TStorage));
-			if (!m_data)
-				return false;
+			newData = (TStorage*)TAllocator::ReAlloc((void*)m_data, iNewCapacity * sizeof(TStorage));
 		}
 		else
 		{
 			// Allocate memory
 			assert(m_capacity == 0);
-			m_data = (TStorage*)TAllocator::Alloc(iNewCapacity * sizeof(TStorage));
-			if (!m_data)
-				return false;
+			newData = (TStorage*)TAllocator::Alloc(iNewCapacity * sizeof(TStorage));
 		}
+		if (!newData)
+			return false;
 
-		// Store new capacity
+		// Store new buffer and capacity
+		m_data = newData;
 		m_capacity = iNewCapacity;
 		return true;
 	}
@@ -137,7 +139,11 @@ class List
 		}
 		else
 		{
-			m_data = (TStorage*)TAllocator::ReAlloc(m_data, m_count * sizeof(TStorage));
+			// If the shrink fails, keep the bigger buffer (still valid)
+			TStorage* newData = (TStorage*)TAllocator::ReAlloc(m_data, m_count * sizeof(TStorage));
+			if (!newData)
+				return;
+			m_data = newData;
 		}
 
 		// Store new capacity

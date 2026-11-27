@@ -192,14 +192,20 @@ public:
 		m_iCount = 0;
 	}
 
-	// Ensure allocated capacity is at least `capacity` (does not shrink)
-	void SetCapacity(int capacity)
+	// Ensure allocated capacity is at least `capacity` (does not shrink).
+	// Returns false, leaving the buffer and capacity unchanged, if the
+	// allocation fails
+	bool SetCapacity(int capacity)
 	{
 		if (capacity <= m_iCapacity)
-			return;
+			return true;
 
-		m_pData = (T*)realloc(m_pData, sizeof(T) * capacity);
+		T* newData = (T*)realloc(m_pData, sizeof(T) * capacity);
+		if (!newData)
+			return false;
+		m_pData = newData;
 		m_iCapacity = capacity;
+		return true;
 	}
 
 	int Add(const T& val)
@@ -216,10 +222,12 @@ public:
 		if (m_iUpdateDepth == 0)
 			ReclaimRetired();
 
-		// Grow?
+		// Grow? A failed grow only matters if there's no room left for this
+		// item, in which case nothing has changed and the insert fails
 		if (m_iCount + 1 >= m_iCapacity)
 		{
-			SetCapacity(m_iCount == 0 ? m_iInitialCapacity : m_iCapacity + m_iGrowCapacity);
+			if (!SetCapacity(m_iCount == 0 ? m_iInitialCapacity : m_iCapacity + m_iGrowCapacity) && m_iCount >= m_iCapacity)
+				return -1;
 		}
 
 		// Shuffle memory
